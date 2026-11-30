@@ -330,7 +330,7 @@ def _close_ase_driver(driver):
 
     try:
         driver.quit()
-    except WebDriverException as error:
+    except (WebDriverException, urllib3.exceptions.HTTPError) as error:
         print(f"ASE driver cleanup failed: {error}")
 
 def make_ase_driver():
@@ -431,15 +431,16 @@ def scrape_jordan_disclosures(endpoint, search_symbol, driver):
             )
             page_url = driver.current_url
             page_source = driver.page_source
-        except WebDriverException as error:
+        except (WebDriverException, urllib3.exceptions.HTTPError) as error:
             try:
                 filters = driver.find_elements(By.CSS_SELECTOR, 'input[name="symbol"]')
                 values = [(field.get_attribute("id"), field.get_attribute("value")) for field in filters]
                 page_text = driver.find_element(By.TAG_NAME, "body").text[:ASE_DIAGNOSTIC_TEXT_LENGTH]
-                print(f"ASE failed page: url={driver.current_url!r}, title={driver.title!r}, filters={values!r}, text={page_text!r}")
-            except WebDriverException as diagnostic_error:
-                print(f"ASE failed page could not be inspected: {diagnostic_error.msg}")
-            raise ASEDisclosureUnavailable(f"Browser could not load {url}: {error.msg}") from error
+                page_address = driver.current_url.partition("?")[0].partition("#")[0]
+                print(f"ASE failed page: url={page_address!r}, title={driver.title!r}, filters={values!r}, text={page_text!r}")
+            except (WebDriverException, urllib3.exceptions.HTTPError) as diagnostic_error:
+                print(f"ASE failed page could not be inspected: {diagnostic_error}")
+            raise ASEDisclosureUnavailable(f"Browser could not load {url}: {error}") from error
 
         previous_count = len(data)
         for filing in parse_ase_disclosure_page(page_source, page_url):
