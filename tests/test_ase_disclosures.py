@@ -71,11 +71,22 @@ class ASEDisclosureTests(unittest.TestCase):
 
     def test_both_endpoints_unavailable_raise_and_close_driver(self):
         unavailable = self.namespace["ASEDisclosureUnavailable"]
-        self.scrape_symbol.side_effect = [unavailable("primary down"), unavailable("fallback down")]
+        self.scrape_symbol.side_effect = [unavailable("endpoint down")] * 4
 
         with self.assertRaises(unavailable):
             list(self.namespace["iter_jordan_disclosures"](["MEIN"]))
-        self.close_driver.assert_called_once_with(self.driver)
+        self.assertEqual(self.close_driver.call_count, 2)
+
+    def test_recreates_browser_after_both_hosts_fail(self):
+        unavailable = self.namespace["ASEDisclosureUnavailable"]
+        fresh_driver = Mock()
+        self.namespace["make_ase_driver"].side_effect = [self.driver, fresh_driver]
+        filing = {"Symbol": "DICL"}
+        self.scrape_symbol.side_effect = [unavailable("timeout"), unavailable("timeout"), [filing]]
+
+        self.assertEqual(list(self.namespace["iter_jordan_disclosures"](["DICL"])), [filing])
+        self.assertEqual(self.scrape_symbol.call_args_list[-1], call(PRIMARY_URL, "DICL", fresh_driver))
+        self.assertEqual(self.close_driver.call_args_list, [call(self.driver), call(fresh_driver)])
 
     def test_recovers_when_preferred_endpoint_changes_during_sweep(self):
         unavailable = self.namespace["ASEDisclosureUnavailable"]

@@ -61,6 +61,8 @@ ASE_MAX_PAGES = 5
 ASE_FILTER_WAIT_SECONDS = 15
 ASE_QUEUE_POLL_SECONDS = 5
 ASE_QUEUE_WAIT_SECONDS = 300
+ASE_BROWSER_ATTEMPTS = 2
+ASE_DIAGNOSTIC_TEXT_LENGTH = 500
 
 MARKETS = {
     "Jordan (Amman Stock Exchange)": {
@@ -328,7 +330,7 @@ def _close_ase_driver(driver):
 
     try:
         driver.quit()
-    except WebDriverException as error:
+    except (WebDriverException, urllib3.exceptions.HTTPError) as error:
         print(f"ASE driver cleanup failed: {error}")
 
 def make_ase_driver():
@@ -368,23 +370,34 @@ def iter_jordan_disclosures(symbols):
     driver = make_ase_driver()
     try:
         for symbol in symbols:
-            endpoints = sorted(ASE_DISCLOSURE_URLS, key=lambda url: url != preferred_endpoint)
-            for endpoint in endpoints:
-                try:
-                    filings = scrape_jordan_disclosures(endpoint, symbol, driver)
-                except ASEDisclosureUnavailable as error:
-                    print(f"ASE disclosure search failed on {endpoint} for {symbol}: {error}")
-                    last_error = error
+            for attempt in range(ASE_BROWSER_ATTEMPTS):
+                endpoints = sorted(ASE_DISCLOSURE_URLS, key=lambda url: url != preferred_endpoint)
+                for endpoint in endpoints:
+                    try:
+                        filings = scrape_jordan_disclosures(endpoint, symbol, driver)
+                    except ASEDisclosureUnavailable as error:
+                        print(f"ASE disclosure search failed on {endpoint} for {symbol}: {error}")
+                        last_error = error
+                    else:
+                        if endpoint != preferred_endpoint:
+                            print(f"ASE switched to {endpoint} for {symbol}")
+                        preferred_endpoint = endpoint
+                        yield from filings
+                        break
                 else:
-                    if endpoint != preferred_endpoint:
-                        print(f"ASE switched to {endpoint} for {symbol}")
-                    preferred_endpoint = endpoint
-                    yield from filings
-                    break
-            else:
-                raise ASEDisclosureUnavailable(f"No working ASE disclosure endpoint for {symbol}.") from last_error
+                    if attempt + 1 == ASE_BROWSER_ATTEMPTS:
+                        raise ASEDisclosureUnavailable(
+                            f"No working ASE disclosure endpoint for {symbol} after a fresh-browser retry."
+                        ) from last_error
+                    print(f"ASE recreating browser before retrying {symbol}")
+                    _close_ase_driver(driver)
+                    driver = None
+                    driver = make_ase_driver()
+                    continue
+                break
     finally:
-        _close_ase_driver(driver)
+        if driver is not None:
+            _close_ase_driver(driver)
 
 
 def scrape_jordan_disclosures(endpoint, search_symbol, driver):
@@ -418,8 +431,16 @@ def scrape_jordan_disclosures(endpoint, search_symbol, driver):
             )
             page_url = driver.current_url
             page_source = driver.page_source
-        except WebDriverException as error:
-            raise ASEDisclosureUnavailable(f"Browser could not load {url}: {error.msg}") from error
+        except (WebDriverException, urllib3.exceptions.HTTPError) as error:
+            try:
+                filters = driver.find_elements(By.CSS_SELECTOR, 'input[name="symbol"]')
+                values = [(field.get_attribute("id"), field.get_attribute("value")) for field in filters]
+                page_text = driver.find_element(By.TAG_NAME, "body").text[:ASE_DIAGNOSTIC_TEXT_LENGTH]
+                page_address = driver.current_url.partition("?")[0].partition("#")[0]
+                print(f"ASE failed page: url={page_address!r}, title={driver.title!r}, filters={values!r}, text={page_text!r}")
+            except (WebDriverException, urllib3.exceptions.HTTPError) as diagnostic_error:
+                print(f"ASE failed page could not be inspected: {diagnostic_error}")
+            raise ASEDisclosureUnavailable(f"Browser could not load {url}: {error}") from error
 
         previous_count = len(data)
         for filing in parse_ase_disclosure_page(page_source, page_url):
